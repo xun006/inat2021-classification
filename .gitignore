@@ -64,3 +64,6 @@ outputs/
 
 # Generated analysis artifacts
 MisD/analyse_data/results/
+classifier_metrics.csv
+classifier_metrics_summary.csv
+collect_classifier_metrics.py
