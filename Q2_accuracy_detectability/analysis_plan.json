@@ -1,0 +1,51 @@
+{
+  "plan_version": 1,
+  "question": "分类准确率的提升与误分类可检测性的改善是否一致？",
+  "scope": {
+    "groups": ["A", "B", "C", "D", "G", "H", "I"],
+    "seeds": [42],
+    "evaluation_split": "official_val",
+    "expected_samples": 42710,
+    "expected_species": 4271,
+    "note": "Seeds 43 and 44 are intentionally excluded until their classifiers are complete."
+  },
+  "primary_score": {
+    "name": "sigmoid_logit_gap",
+    "confidence_definition": "sigmoid(top1_logit - top2_logit)",
+    "risk_definition": "1 - sigmoid(top1_logit - top2_logit)",
+    "positive_class": "misclassification"
+  },
+  "secondary_scores": ["max_softmax", "max_sigmoid"],
+  "primary_endpoint": "auroc_error",
+  "secondary_endpoints": [
+    "fpr_at_95_tpr",
+    "error_auprc",
+    "normalized_error_auprc",
+    "aurc",
+    "eaurc"
+  ],
+  "comparisons": [
+    {"label": "A-B", "reference": "A", "candidate": "B", "controlled": true, "factor": "classification_objective"},
+    {"label": "C-D", "reference": "C", "candidate": "D", "controlled": true, "factor": "classification_objective"},
+    {"label": "A-C", "reference": "A", "candidate": "C", "controlled": true, "factor": "trainable_scope"},
+    {"label": "B-D", "reference": "B", "candidate": "D", "controlled": true, "factor": "trainable_scope"},
+    {"label": "G-H", "reference": "G", "candidate": "H", "controlled": true, "factor": "initialization"},
+    {"label": "G-I", "reference": "G", "candidate": "I", "controlled": true, "factor": "initialization"},
+    {"label": "H-I", "reference": "H", "candidate": "I", "controlled": true, "factor": "initialization_supplement"},
+    {"label": "D-G", "reference": "D", "candidate": "G", "controlled": false, "factor": "complete_strategy"}
+  ],
+  "delta_convention": "candidate_minus_reference",
+  "bootstrap": {
+    "cluster": "ground_truth_species",
+    "paired": true,
+    "replicates": 10000,
+    "confidence_level": 0.95,
+    "random_seed": 20261201
+  },
+  "threshold_supplement": {
+    "enabled_when_calibration_exports_exist": true,
+    "threshold_source": "detector_calibration",
+    "target_error_recall": 0.95,
+    "evaluation_split": "official_val"
+  }
+}
