@@ -20,7 +20,12 @@ from .data import Images, audit, load_mapping
 from .losses import sigmoid_bce_loss, true_and_wrong
 from .metrics import evaluate_arrays
 from .model import build_model
-from .protocol import GROUPS, apply_group, validate_fixed_protocol
+from .protocol import (
+    GROUPS,
+    apply_group,
+    normalize_checkpoint_config,
+    validate_fixed_protocol,
+)
 
 
 FAILURE_KEYS = ("auroc_error", "aupr_error", "fpr_at_95_tpr", "aurc",
@@ -343,13 +348,7 @@ def initialization_id(cfg) -> str:
 
 
 def _normalized_saved_config(saved, group):
-    cfg = dict(saved["config"])
-    cfg.update(GROUPS[group], group=group)
-    cfg.setdefault("protocol", GROUPS[group]["protocol"])
-    cfg.setdefault("initialization", GROUPS[group]["initialization"])
-    cfg.setdefault("tuning_mode", GROUPS[group]["tuning_mode"])
-    cfg.setdefault("native_confidence", GROUPS[group]["native_confidence"])
-    return cfg
+    return normalize_checkpoint_config(saved["config"], group)
 
 
 def _check_saved(saved, cfg, mapping, stats, identity):

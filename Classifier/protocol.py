@@ -45,6 +45,30 @@ FIXED_PROTOCOL = {
     "expected_val_samples": 42710,
 }
 
+# Historical checkpoints created before dataset-size guards were added do not
+# contain these metadata-only fields.  They are safe to backfill while loading:
+# they neither change model weights nor training behavior, and export still
+# validates the requested split independently with --expected-samples.
+LEGACY_CHECKPOINT_DEFAULTS = {
+    "expected_train_samples": FIXED_PROTOCOL["expected_train_samples"],
+    "expected_val_samples": FIXED_PROTOCOL["expected_val_samples"],
+}
+
+
+def normalize_checkpoint_config(config: dict, group: str) -> dict:
+    """Normalize saved configs while preserving conflicting recorded values."""
+    if group not in GROUPS:
+        raise ValueError(f"Unknown or retired group {group!r}; choose from {tuple(GROUPS)}")
+    normalized = dict(config)
+    normalized.update(GROUPS[group], group=group)
+    normalized.setdefault("protocol", GROUPS[group]["protocol"])
+    normalized.setdefault("initialization", GROUPS[group]["initialization"])
+    normalized.setdefault("tuning_mode", GROUPS[group]["tuning_mode"])
+    normalized.setdefault("native_confidence", GROUPS[group]["native_confidence"])
+    for key, value in LEGACY_CHECKPOINT_DEFAULTS.items():
+        normalized.setdefault(key, value)
+    return normalized
+
 
 def validate_group_seed(group: str, seed: int, formal: bool = True) -> None:
     if group not in GROUPS:
