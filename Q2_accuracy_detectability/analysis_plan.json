@@ -47,5 +47,21 @@
     "threshold_source": "detector_calibration",
     "target_error_recall": 0.95,
     "evaluation_split": "official_val"
+  },
+  "finegrained": {
+    "taxonomy_source": "class_to_idx encoded hierarchy",
+    "taxonomy_error_levels": [
+      "same_genus",
+      "same_family_different_genus",
+      "different_family"
+    ],
+    "eligible_genus_minimum_species": 2,
+    "core_positive_class": "wrong species prediction within the correct genus",
+    "core_negative_class": "correct prediction from an eligible multi-species genus",
+    "hard_pair_count": 50,
+    "hard_pair_primary_source": "classifier_train frozen PlantCLEF-MAE prototypes",
+    "hard_pair_fallback_source": "classifier_val fixed baseline mutual confusions",
+    "hard_pair_species_reuse": false,
+    "official_val_pair_selection_forbidden": true
   }
 }

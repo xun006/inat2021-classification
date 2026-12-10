@@ -219,7 +219,7 @@ def _float_column(rows, name):
     return result
 
 
-def load_export(path, group, expected_split="official_val"):
+def load_export(path, group, expected_split="official_val", seed=SEED):
     path = Path(path)
     for name in ("samples.csv", "complete.json", "provenance.json"):
         if not (path / name).is_file():
@@ -271,7 +271,7 @@ def load_export(path, group, expected_split="official_val"):
     mapping = provenance.get("class_to_idx")
     num_classes = len(mapping) if isinstance(mapping, dict) else int(max(truth.max(), prediction.max()) + 1)
     return RunData(
-        group=group, seed=SEED, sample_id=ids, ground_truth=truth,
+        group=group, seed=int(seed), sample_id=ids, ground_truth=truth,
         prediction=prediction, correct=correct.astype(bool), frequency_group=frequency,
         confidence=confidence, provenance=provenance, num_classes=num_classes,
     )
