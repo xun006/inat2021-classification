@@ -151,3 +151,54 @@ settings in the paper.
 - `finegrained_contrasts.csv` and `finegrained_bootstrap.csv`
 - three figures in PNG/PDF, `finegrained_report.md`, provenance, and `complete.json`
 
+## Complete four-experiment supplementary workflow
+
+The complete supplementary package now contains:
+
+1. four-way transition/confidence mechanism analysis;
+2. review workload at 80%, 90%, and 95% error recall;
+3. scalar temperature scaling and pre/post calibration evaluation;
+4. taxonomy-distance, within-genus, and frozen hard-pair analysis.
+
+### Required execution order
+
+1. Complete all A/B/C/D/G/H/I checkpoints for seeds 42/43/44.
+2. Export `official_val` and `detector_calibration` logits.
+3. Freeze PlantCLEF-MAE `classifier_train` prototypes before official-val analysis.
+4. Fit temperatures and freeze 80/90/95% error-recall thresholds on
+   `detector_calibration` before producing official-val results.
+5. Run experiment 1 (four-way transition analysis) on `official_val`.
+6. Run experiment 2 by applying the frozen review thresholds to `official_val`.
+7. Run experiment 3 by evaluating calibration before/after temperature scaling
+   on `official_val`.
+8. Run experiment 4 with the already frozen hard-pair source.
+
+Prepare all required exports:
+
+```bash
+bash Q2_accuracy_detectability/prepare_supplementary_exports.sh
+```
+
+Run the complete ordered workflow:
+
+```bash
+OUTPUT=Q2_accuracy_detectability/results_supplementary_$(date +%Y%m%d_%H%M%S) \
+bash Q2_accuracy_detectability/run_all_supplementary.sh
+```
+
+For CPU-only temperature fitting, add `TEMPERATURE_DEVICE=cpu`. CUDA is strongly
+recommended for the 4,271-class probability calculations.
+
+### Experiments 1-3 outputs
+
+- Experiment 1: `transition_samples.csv`, `transition_summary.csv`,
+  `transition_bootstrap.csv`, and `figures/transition_confidence.*`.
+- Experiment 2: `temperature_parameters.csv`, `review_thresholds.csv`,
+  `review_workload.csv`, `review_workload_contrasts.csv`, and
+  `figures/review_workload.*`.
+- Experiment 3: `calibration_metrics.csv`, `calibration_bins.csv`,
+  `calibration_contrasts.csv`, and `figures/reliability_diagrams.*`.
+
+The root `complete.json` is written only after both the experiments 1-3 component
+and the fine-grained experiment 4 component report successful completion.
+

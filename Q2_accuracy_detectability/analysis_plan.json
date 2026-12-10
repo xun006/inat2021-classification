@@ -46,7 +46,27 @@
     "enabled_when_calibration_exports_exist": true,
     "threshold_source": "detector_calibration",
     "target_error_recall": 0.95,
+    "target_error_recalls": [0.8, 0.9, 0.95],
     "evaluation_split": "official_val"
+  },
+  "transition_supplement": {
+    "groups": [
+      "both_correct",
+      "both_wrong",
+      "corrected_by_candidate",
+      "introduced_by_candidate"
+    ],
+    "primary_score": "sigmoid_logit_gap",
+    "bootstrap_cluster": "ground_truth_species"
+  },
+  "calibration_supplement": {
+    "method": "scalar_temperature_scaling",
+    "fit_split": "detector_calibration",
+    "objective": "multiclass_softmax_nll",
+    "evaluation_split": "official_val",
+    "primary_ece": "15_equal_frequency_bins",
+    "sensitivity_ece": "15_equal_width_bins",
+    "metrics": ["ece", "nll", "multiclass_brier"]
   },
   "finegrained": {
     "taxonomy_source": "class_to_idx encoded hierarchy",

@@ -69,7 +69,29 @@ def _run_dir(root: Path, group: str, seed: int) -> Path:
     return root / group / f"seed_{seed}"
 
 
-def _load_logits(export: Path, run) -> np.ndarray:
+class AlignedLogits:
+    """Read-only view aligning an export memmap to the canonical sample order."""
+
+    def __init__(self, path: Path, order: np.ndarray, expected_rows: int, expected_columns: int):
+        self.array = np.load(path, mmap_mode="r")
+        if self.array.ndim != 2 or self.array.shape != (expected_rows, expected_columns):
+            raise ValueError(f"unexpected logits shape {self.array.shape} in {path}")
+        self.order = np.asarray(order, dtype=np.int64)
+
+    def __getitem__(self, key):
+        rows, columns = key
+        return self.array[self.order[rows], columns]
+
+    def close(self):
+        mmap = getattr(getattr(self, "array", None), "_mmap", None)
+        if mmap is not None:
+            mmap.close()
+
+    def __del__(self):
+        self.close()
+
+
+def _load_logits(export: Path, run) -> AlignedLogits:
     path = export / "logits.npy"
     if not path.is_file():
         raise FileNotFoundError(f"hard-pair analysis requires {path}")
@@ -84,10 +106,7 @@ def _load_logits(export: Path, run) -> np.ndarray:
         order = np.asarray([row_by_id[value] for value in run.sample_id], dtype=np.int64)
     except KeyError as exc:
         raise ValueError(f"logit/sample alignment failed for {export}") from exc
-    logits = np.load(path, mmap_mode="r")
-    if logits.ndim != 2 or logits.shape[0] != len(rows) or logits.shape[1] != run.num_classes:
-        raise ValueError(f"unexpected logits shape {logits.shape} in {path}")
-    return np.asarray(logits[order], dtype=np.float32)
+    return AlignedLogits(path, order, len(rows), run.num_classes)
 
 
 def load_runs(classifier_root: Path, seeds: list[int], official_name: str):
@@ -327,7 +346,7 @@ def hard_pair_rows(pairs, taxonomy, method, source_hash):
     return rows
 
 
-def hard_pair_metrics(run, logits: np.ndarray, pairs, metadata: dict):
+def hard_pair_metrics(run, logits: AlignedLogits, pairs, metadata: dict):
     rows, union = [], np.zeros(len(run.sample_id), dtype=bool)
     reciprocal = np.zeros(len(run.sample_id), dtype=bool)
     pair_lookup = {}
@@ -641,18 +660,30 @@ def analyze_finegrained(classifier_root: Path, official_name: str, output: Path,
     pair_rows = hard_pair_rows(pairs, taxonomy, method, source_hash)
     write_csv(output / "fixed_hard_pairs.csv", pair_rows)
 
-    sample_rows, taxonomy_summary, within_rows, genus_rows = [], [], [], []
+    taxonomy_summary, within_rows, genus_rows = [], [], []
     hard_rows = []
     relations = {}
-    for key in sorted(runs, key=lambda value: (value[1], GROUPS.index(value[0]))):
-        summary, within, by_genus, relation = analyze_run(
-            runs[key], taxonomy, metadata[key], sample_rows
-        )
-        taxonomy_summary.extend(summary); within_rows.append(within); genus_rows.extend(by_genus)
-        relations[key] = relation
-        rows, _ = hard_pair_metrics(runs[key], logits[key], pairs, metadata[key])
-        hard_rows.extend(rows)
-    write_csv(output / "taxonomic_error_samples.csv", sample_rows)
+    sample_handle = (output / "taxonomic_error_samples.csv").open(
+        "w", newline="", encoding="utf-8"
+    )
+    sample_writer = None
+    try:
+        for key in sorted(runs, key=lambda value: (value[1], GROUPS.index(value[0]))):
+            run_sample_rows = []
+            summary, within, by_genus, relation = analyze_run(
+                runs[key], taxonomy, metadata[key], run_sample_rows
+            )
+            if sample_writer is None and run_sample_rows:
+                sample_writer = csv.DictWriter(sample_handle, fieldnames=list(run_sample_rows[0]))
+                sample_writer.writeheader()
+            if sample_writer is not None:
+                sample_writer.writerows(run_sample_rows)
+            taxonomy_summary.extend(summary); within_rows.append(within); genus_rows.extend(by_genus)
+            relations[key] = relation
+            rows, _ = hard_pair_metrics(runs[key], logits[key], pairs, metadata[key])
+            hard_rows.extend(rows)
+    finally:
+        sample_handle.close()
     write_csv(output / "taxonomic_error_summary.csv", taxonomy_summary)
     write_csv(output / "within_genus_metrics.csv", within_rows)
     write_csv(output / "within_genus_by_genus.csv", genus_rows)
