@@ -5,28 +5,55 @@ import copy
 from .common import read_json, sha256
 
 
+def verified_configs(saved, run, backbone_sha256):
+    """Normalize legacy metadata in memory only, after verifying MAE identity."""
+    sc = copy.deepcopy(saved['config'])
+    run = copy.deepcopy(run)
+    recorded = saved.get('pretrained_sha256')
+    initialization_id = saved.get('initialization_id')
+    hashes = []
+    if recorded:
+        hashes.append(recorded)
+    if initialization_id:
+        prefix, separator, digest = initialization_id.partition(':')
+        if not separator or prefix != 'plantclef_sha256':
+            raise ValueError('Checkpoint does not record a PlantCLEF-MAE initialization identity')
+        hashes.append(digest)
+    if not hashes or any(digest != backbone_sha256 for digest in hashes):
+        raise ValueError('MAE initialization checksum missing or different from checkpoint')
+
+    backfilled = []
+    for label, config in (('checkpoint', sc), ('run_config', run)):
+        if 'initialization' not in config:
+            config['initialization'] = 'plantclef'
+            backfilled.append(label + '.initialization')
+        elif config['initialization'] != 'plantclef':
+            raise ValueError(f'{label} initialization conflicts with PlantCLEF-MAE: '
+                             f"{config['initialization']!r}")
+    return sc, run, backfilled
+
+
 def load_spec(cfg):
-    import torch
     # Trusted, locally trained checkpoint; repository format contains Python RNG state.
     from Classifier.checkpoint import load
     ckpt=Path(cfg['checkpoint'])
     if ckpt.name!='best.pt': raise ValueError('Use classifier_val-selected best.pt')
     saved=load(ckpt)
-    sc=saved['config']
+    backbone=sha256(cfg['pretrained'])
+    sc,run,backfilled=verified_configs(saved,read_json(cfg['classifier_config']),backbone)
+    if backfilled:
+        print('[compat] Verified PlantCLEF-MAE SHA256; backfilled in memory: '
+              + ', '.join(backfilled), flush=True)
     required={'group':'C','loss':'ce','tuning_mode':'lora_head','initialization':'plantclef',
               'native_confidence':'max_softmax'}
     for key,value in required.items():
         if sc.get(key)!=value: raise ValueError(f'Expected C checkpoint: {key}={value}')
-    run=read_json(cfg['classifier_config'])
     for key in ('group','loss','tuning_mode','initialization','model','global_pool','image_size','num_classes','rank','alpha','lora_dropout','seed'):
         if key not in run or run[key]!=sc[key]: raise ValueError(f'Run config/checkpoint mismatch: {key}')
     mapping=read_json(cfg['class_map'])
     if mapping!=saved['mapping'] or len(mapping)!=sc['num_classes']:
         raise ValueError('Class map differs from checkpoint')
-    backbone=sha256(cfg['pretrained'])
-    expected=saved.get('pretrained_sha256') or saved.get('initialization_id','').split(':')[-1]
-    if backbone!=expected: raise ValueError('MAE initialization checksum differs from checkpoint')
-    sc=copy.deepcopy(sc); sc['pretrained']=cfg['pretrained']
+    sc['pretrained']=cfg['pretrained']
     history=ckpt.parent/'history.jsonl'
     history_verified=False
     if history.exists():
@@ -39,6 +66,7 @@ def load_spec(cfg):
         history_verified=True
     provenance={'group':'C','classifier_seed':sc['seed'],'checkpoint_sha256':sha256(ckpt),
                 'pretrained_sha256':backbone,'mapping':mapping,
+                'metadata_backfilled':backfilled,
                 'classifier_config_sha256':sha256(cfg['classifier_config']),
                 'image_size':sc['image_size'],'classifier_val_selection_verified':history_verified,
                 'prototype_encoder':cfg.get('prototype_encoder','pretrained'),

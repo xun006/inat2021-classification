@@ -61,6 +61,10 @@
 
 预检要求 C checkpoint 配置、类别映射和 MAE 初始化 SHA256 一致；有 history.jsonl 时核对 best.pt 的最佳 validation epoch，无历史文件则记录未核实，不伪称已验证。
 
+旧版 checkpoint 或对应 `config.json` 缺少 `initialization` 时，加载器先核对 checkpoint 的 `pretrained_sha256` / `initialization_id` 与当前 MAE 文件，再仅在内存补充 `plantclef`，并输出 `[compat]` 提示、记录 `metadata_backfilled`。原始权重及配置不改写。缺失/不一致的哈希、显式记录的其他初始化以及其他 C 组配置冲突仍会拒绝加载。
+
+若之前已显示 `Completed audit`，随后因上述缺字段报错，更新代码后保留现有审计目录，直接从下文逐步命令的 `prototypes` 阶段继续；不要重新运行会再次创建审计目录的完整开发脚本。
+
 `audit` 只扫描文件元信息，不解码 official_val 图像、不生成它的模型输出，也不使用它选参数。检测跨划分同名样本和 inode/hardlink；**不能替代内容去重或观察记录/植株分组审计**，这些元数据目前未提供。数据指纹、原型身份和特征定义全部绑定到缓存和检测器。官方测试图像特征导出需要已有锁定模型及显式标志；`fit` 不接受 official_val 缓存。
 
 ## 开发运行
