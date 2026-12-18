@@ -1,0 +1,25 @@
+{
+  "group": "D",
+  "classifier_seed": 42,
+  "legacy_prototype_config": "../Classifier/outputs/C/seed_42/config.json",
+  "checkpoint": "../Classifier/outputs/D/seed_42/best.pt",
+  "classifier_config": "../Classifier/outputs/D/seed_42/config.json",
+  "class_map": "../MisD/data/class_to_idx.json",
+  "pretrained": "../models/PlantCLEF_Model/PlantCLEF2022_MAE_vit_large_patch16_epoch100.pth",
+  "data_root": "../MisD/data",
+  "output_root": "outputs/classifier_d_seed42",
+  "prototype_encoder": "pretrained",
+  "pnorm": 2.0,
+  "expected_counts": {
+    "classifier_train": 956507,
+    "classifier_val": 42710,
+    "detector_train": 128130,
+    "detector_calibration": 21355,
+    "official_val": 42710
+  },
+  "detectors": {
+    "logistic": {"c_grid": [0.1, 1.0, 10.0], "max_iter": 2000},
+    "mlp": {"epochs": 100, "patience": 10, "lr": 0.001, "weight_decay": 0.0001,
+      "batch_size": 512, "device": "cpu"}
+  }
+}

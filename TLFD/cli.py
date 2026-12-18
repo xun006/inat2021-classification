@@ -41,6 +41,7 @@ def parser():
 
 
 def doctor(cfg):
+    from .teacher import teacher_group
     modules={m:importlib.util.find_spec(m) is not None for m in ['numpy','sklearn','torch','torchvision','timm','PIL']}
     files={k:{'path':cfg[k],'exists':Path(cfg[k]).is_file()} for k in ['checkpoint','classifier_config','class_map','pretrained']}
     splits={s:(Path(cfg['data_root'])/s).is_dir() for s in ['classifier_train','classifier_val','detector_train','detector_calibration','official_val']}
@@ -48,7 +49,7 @@ def doctor(cfg):
     if modules['torch']:
         import torch
         cuda={'available':torch.cuda.is_available(),'version':torch.__version__}
-    result={'dependencies':modules,'files':files,'splits':splits,'torch':cuda,
+    result={'group':teacher_group(cfg),'dependencies':modules,'files':files,'splits':splits,'torch':cuda,
             'all_writes_under':str(output_path(cfg['output_root']))}
     print(json.dumps(result,ensure_ascii=False,indent=2))
     return 0 if all(modules.values()) and all(f['exists'] for f in files.values()) and all(splits.values()) else 2
@@ -76,7 +77,7 @@ def main(argv=None):
     elif args.command=='fit':
         cfg=config(args.config)
         workflow.fit(args.train_cache,args.calibration_cache,args.out,args.variant,args.detector,
-                     cfg.get('detectors',{}).get(args.detector,{}),args.seed)
+                     cfg.get('detectors',{}).get(args.detector,{}),args.seed,cfg=cfg)
     elif args.command=='evaluate':
         print(json.dumps(workflow.evaluate(args.cache,args.model,args.out,args.allow_official_val),indent=2))
     elif args.command=='smoke':

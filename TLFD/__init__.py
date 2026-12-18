@@ -1,4 +1,4 @@
-"""Modular C-group Taxonomy-Aware Lightweight Failure Detector."""
+"""Modular C/D Taxonomy-Aware Lightweight Failure Detector."""
 import sys
 
 # Imported Classifier modules must not create __pycache__ outside TLFD.

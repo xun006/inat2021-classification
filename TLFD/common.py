@@ -10,7 +10,7 @@ PROJECT = ROOT.parent
 
 def output_path(path) -> Path:
     p = Path(path).resolve()
-    if not p.is_relative_to(ROOT) or p == ROOT:
+    if ROOT not in p.parents:
         raise ValueError(f'All generated artifacts must be below {ROOT}: {p}')
     return p
 
@@ -45,6 +45,8 @@ def identity(value):
 def config(path):
     path = Path(path).resolve()
     cfg = read_json(path)
+    if cfg.get('legacy_prototype_config'):
+        cfg['legacy_prototype_config'] = str((path.parent/cfg['legacy_prototype_config']).resolve())
     for k in ('checkpoint', 'classifier_config', 'class_map', 'pretrained', 'data_root', 'output_root'):
         p = Path(cfg[k])
         cfg[k] = str((path.parent/p).resolve() if not p.is_absolute() else p.resolve())

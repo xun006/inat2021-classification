@@ -3,7 +3,7 @@
 fit TRAIN CAL OUT [--pairs fixed_hard_pairs.csv] [--confidence Q2_CUTOFF]
 test OFFICIAL OUT/model.json NEW_OUT --allow-official-val
 OUT/model.json locks the full suite before official feature export.
-Use separate directories per classifier and seed. All metrics are fractions.
+Use separate directories per classifier and seed. summary.csv uses fractions.
 """
 import argparse
 import csv
@@ -13,12 +13,12 @@ import numpy as np
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
 
-from .common import new_directory, read_json, sha256, write_json
+from .common import config, new_directory, sha256, write_json
 from .detectors import fit_detector, predict_detector
 from .features import select_columns
-from .metrics import failure_metrics, risk_coverage
+from .metrics import TABLE_COLUMNS, TABLE_KEYS, failure_metrics, risk_coverage
 from .taxonomy import Taxonomy
-from .workflow import cache_identity, load_cache
+from .workflow import cache_identity, load_cache, require_model, validate_source
 
 
 VARIANTS = ('global', 'global_taxonomy', 'global_prototype', 'full')
@@ -110,6 +110,12 @@ def report(out, lock, x, y, rows, split):
         writer = csv.DictWriter(f, fieldnames=list(table[0]))
         writer.writeheader()
         writer.writerows(table)
+    with (out/'metrics_x100.csv').open('x', newline='', encoding='utf-8-sig') as f:
+        writer = csv.writer(f)
+        writer.writerow(['group','variant', *TABLE_COLUMNS, 'accuracy *100','error_rate *100'])
+        for row in table:
+            writer.writerow([row['group'],row['variant'], *[100*row[k] for k in TABLE_KEYS],
+                             100*row['accuracy'],100*row['error_rate']])
     with (out/'scores.csv').open('x', newline='', encoding='utf-8') as f:
         writer = csv.writer(f)
         writer.writerow(['sample_key','target','prediction','error','same_genus_cohort',
@@ -122,10 +128,13 @@ def fit(args):
     train, x, y, rows = load_cache(args.train, 'detector_train')
     cal, v, labels, records = load_cache(args.cal, 'detector_calibration')
     source = train['provenance']
-    if cache_identity(train) != cache_identity(cal) or source['group'] not in ('C','D'):
+    if cache_identity(train) != cache_identity(cal):
         raise ValueError('Need matching C or D caches')
-    if train['schema']['temperature'] != 1 or not train['prototype_manifest_sha256']:
-        raise ValueError('Need T=1 and prototype provenance')
+    cfg = config(args.config) if getattr(args,'config',None) else {}
+    validate_source(train,cfg or None)
+    settings = cfg.get('detectors',{}).get('logistic',{'c_grid':[.1,1.,10.]})
+    if not train['prototype_manifest_sha256']:
+        raise ValueError('Need prototype provenance')
     if {r['sample_key'] for r in rows}.intersection(r['sample_key'] for r in records):
         raise ValueError('Train/calibration overlap')
     if not 0 < args.budget <= 1 or (args.confidence is not None and not 0 <= args.confidence <= 1):
@@ -142,13 +151,14 @@ def fit(args):
     for name in VARIANTS:
         cols, features = select_columns(train['schema']['names'], name)
         model = fit_detector('logistic', x[:, cols], y, v[select][:, cols], labels[select],
-                             {'c_grid':[.1, 1., 10.]}, args.seed)
+                             settings, args.seed)
         scores = predict_detector(model, v[threshold][:, cols])
         model.update(variant=name, columns=cols, feature_names=features,
                      threshold=cutoff(labels[threshold], scores))
         suite.append(model)
     lock = dict(suite[-1], kind='tlfd_locked_detector', group=source['group'],
                 detector='logistic', suite=suite, cache_identity=cache_identity(train),
+                training_settings=settings, classifier_frozen=True,
                 confidence=high, confidence_source='Q2' if args.confidence is not None else 'threshold_p90',
                 budget=args.budget, pair_members=ids, pairs_sha256=sha256(args.pairs) if ids else None,
                 train_sha256=sha256(args.train/'manifest.json'), cal_sha256=sha256(args.cal/'manifest.json'),
@@ -160,7 +170,9 @@ def fit(args):
 
 
 def test(args):
-    lock = read_json(args.model)
+    lock = require_model(args.model)
+    if 'suite' not in lock:
+        raise ValueError('Expected a locked ablation suite')
     if not lock['pair_members'] and not lock['cache_identity']['provenance'].get('synthetic'):
         raise ValueError('Freeze Q2 --pairs during fit before formal testing')
     meta, x, y, rows = load_cache(args.official, 'official_val')
@@ -168,7 +180,7 @@ def test(args):
         raise ValueError('Official cache must be exported against this suite lock')
     out = new_directory(args.out)
     report(out, lock, x, y, rows, 'official_val')
-    write_json(out/'evaluation.json', dict(model=sha256(args.model),
+    write_json(out/'evaluation.json', dict(group=lock['group'],model=sha256(args.model),
                cache=sha256(args.official/'manifest.json')))
 
 
@@ -179,6 +191,7 @@ def main():
     for key in ('train','cal','out'):
         dev.add_argument(key, type=Path)
     dev.add_argument('--pairs', type=Path, help='Q2 fixed_hard_pairs.csv (required for real final test)')
+    dev.add_argument('--config', type=Path, help='Check classifier identity and use its logistic search grid')
     dev.add_argument('--confidence', type=float, help='Q2 sigmoid margin cutoff, default calibration P90')
     dev.add_argument('--budget', type=float, default=.1)
     dev.add_argument('--seed', type=int, default=42)

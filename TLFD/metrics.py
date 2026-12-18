@@ -6,6 +6,7 @@ from sklearn.metrics import average_precision_score, roc_auc_score, roc_curve
 from .common import write_json, output_path
 
 TABLE_COLUMNS = ('AUROC ↑ *100', 'FPR@95TPR ↓ *100', 'Error AUPRC ↑ *100', 'AURC ↓ *100')
+TABLE_KEYS = ('auroc', 'fpr_at_95_tpr', 'error_auprc', 'aurc')
 
 
 def risk_coverage(errors, scores):
@@ -39,7 +40,7 @@ def report(directory, errors, scores, method, rows=None, extra=None):
     from pathlib import Path
     directory = Path(directory)
     raw = failure_metrics(errors, scores)
-    values = [raw[k]*100 for k in ('auroc', 'fpr_at_95_tpr', 'error_auprc', 'aurc')]
+    values = [raw[k]*100 for k in TABLE_KEYS]
     write_json(directory/'metrics.json', {
         'method': method, 'raw_0_1': raw,
         'table_x100': dict(zip(TABLE_COLUMNS, values)),

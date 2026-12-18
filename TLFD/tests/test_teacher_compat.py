@@ -1,5 +1,6 @@
 """Legacy metadata tests require neither torch nor real model weights."""
 import copy
+import importlib.util
 import sys
 import tempfile
 import types
@@ -8,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from TLFD.common import ROOT, sha256, write_json
-from TLFD.teacher import verified_configs, load_spec
+from TLFD.teacher import Teacher, verified_configs, load_spec
 
 
 class LegacyConfigTest(unittest.TestCase):
@@ -94,6 +95,55 @@ class LegacyConfigTest(unittest.TestCase):
                     load_spec(cfg)
             self.assertNotIn('initialization', saved['config'])
             self.assertEqual(hashes, {p: sha256(p) for p in folder.iterdir()})
+
+
+@unittest.skipUnless(importlib.util.find_spec('torch'), 'torch unavailable in this interpreter')
+class FrozenTeacherTest(unittest.TestCase):
+    def test_d_checkpoint_and_embedding_space(self):
+        import torch
+        from Classifier.checkpoint import save
+
+        class Tiny(torch.nn.Module):
+            def __init__(self, tuned):
+                super().__init__()
+                self.adapter = torch.nn.Parameter(torch.eye(2), requires_grad=tuned)
+                self.head = torch.nn.Linear(2,2,bias=False)
+
+            def forward_features(self,x):
+                return x @ self.adapter
+
+            def forward_head(self,h,pre_logits):
+                return h if pre_logits else self.head(h)
+
+        def build(cfg):
+            return Tiny(cfg['tuning_mode']=='lora_head'), {}
+
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            root=Path(tmp)
+            cfg=dict(group='D',checkpoint=root/'best.pt',classifier_config=root/'config.json',
+                     pretrained=root/'original.pth',class_map=root/'mapping.json')
+            run=dict(group='D',initialization='plantclef',loss='l2',tuning_mode='lora_head',
+                     native_confidence='max_sigmoid',model='tiny',global_pool=True,image_size=224,
+                     num_classes=2,rank=8,alpha=16,lora_dropout=0.,seed=42)
+            mapping={'a':0,'b':1}
+            write_json(cfg['classifier_config'],run)
+            write_json(cfg['class_map'],mapping)
+            cfg['pretrained'].write_bytes(b'tiny base encoder')
+            model=Tiny(True)
+            with torch.no_grad():
+                model.adapter.mul_(2)
+                model.head.weight.copy_(torch.tensor([[0.,1.],[1.,0.]]))
+            save(cfg['checkpoint'],'best',model,run,1,.8,mapping,{},
+                 'plantclef_sha256:'+sha256(cfg['pretrained']))
+            with patch.dict(sys.modules,{'Classifier.model':types.SimpleNamespace(build_model=build)}):
+                for mode, expected in [('pretrained',[[1.,2.]]),('classifier_d',[[2.,4.]])]:
+                    teacher=Teacher(dict(cfg,prototype_encoder=mode),device='cpu')
+                    for module in (teacher.model,teacher.encoder):
+                        self.assertFalse(module.training)
+                        self.assertFalse(any(p.requires_grad for p in module.parameters()))
+                    z,h=teacher.forward(torch.tensor([[1.,2.]]))
+                    self.assertEqual(z.tolist(),[[4.,2.]])
+                    self.assertEqual(h.tolist(),expected)
 
 
 if __name__ == '__main__':

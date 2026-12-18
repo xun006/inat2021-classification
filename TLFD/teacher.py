@@ -1,8 +1,18 @@
-"""Read-only C teacher reconstruction; prototype encoder is explicitly identified."""
+"""Read-only C/D teacher reconstruction with a separate prototype encoder."""
 from __future__ import annotations
 from pathlib import Path
 import copy
 from .common import read_json, sha256
+
+
+def teacher_group(cfg):
+    group = cfg.get('group', 'C')  # original C configs have no group field
+    if group not in ('C', 'D'):
+        raise ValueError('TLFD supports classifier groups C and D')
+    mode = cfg.get('prototype_encoder', 'pretrained')
+    if mode not in ('pretrained', 'classifier_' + group.lower()):
+        raise ValueError(f'Incompatible prototype_encoder={mode} for group={group}')
+    return group
 
 
 def verified_configs(saved, run, backbone_sha256):
@@ -36,20 +46,45 @@ def verified_configs(saved, run, backbone_sha256):
 def load_spec(cfg):
     # Trusted, locally trained checkpoint; repository format contains Python RNG state.
     from Classifier.checkpoint import load
+    from Classifier.protocol import GROUPS
+    group = teacher_group(cfg)
     ckpt=Path(cfg['checkpoint'])
     if ckpt.name!='best.pt': raise ValueError('Use classifier_val-selected best.pt')
     saved=load(ckpt)
+    if saved.get('kind', 'best') != 'best':
+        raise ValueError('Expected a best checkpoint')
     backbone=sha256(cfg['pretrained'])
     sc,run,backfilled=verified_configs(saved,read_json(cfg['classifier_config']),backbone)
+    # In this repository loss="l2" selects sigmoid_bce_loss (Classifier.engine).
+    # Legacy D metadata can omit the group and tuning mode. A BCE head alone
+    # could also be group B, so require evidence of the QKV LoRA adapter.
+    if group == 'D':
+        state = saved.get('model_state', {})
+        has_lora = ('head.weight' in state and
+                    all(f'blocks.0.attn.qkv.{k}.weight' in state for k in ('a', 'b')))
+        for label, record in (('checkpoint', sc), ('run_config', run)):
+            if record.get('loss') == 'l2' and has_lora:
+                for key in ('group', 'tuning_mode', 'native_confidence'):
+                    if key not in record:
+                        record[key] = group if key == 'group' else GROUPS[group][key]
+                        backfilled.append(label + '.' + key)
+            if record.get('native_confidence') == 'max_sigmoid_probability':
+                record['native_confidence'] = 'max_sigmoid'
     if backfilled:
         print('[compat] Verified PlantCLEF-MAE SHA256; backfilled in memory: '
               + ', '.join(backfilled), flush=True)
-    required={'group':'C','loss':'ce','tuning_mode':'lora_head','initialization':'plantclef',
-              'native_confidence':'max_softmax'}
+    required={'group':group, **GROUPS[group]}
     for key,value in required.items():
-        if sc.get(key)!=value: raise ValueError(f'Expected C checkpoint: {key}={value}')
+        if key!='protocol' and sc.get(key)!=value:
+            raise ValueError(f'Expected {group} checkpoint: {key}={value}')
+        if any(key in record and record[key]!=value for record in (sc,run)):
+            raise ValueError(f'Expected {group} classifier metadata: {key}={value}')
     for key in ('group','loss','tuning_mode','initialization','model','global_pool','image_size','num_classes','rank','alpha','lora_dropout','seed'):
-        if key not in run or run[key]!=sc[key]: raise ValueError(f'Run config/checkpoint mismatch: {key}')
+        if key not in sc or key not in run or run[key]!=sc[key]: raise ValueError(f'Run config/checkpoint mismatch: {key}')
+    if group == 'D' and sc.get('bce_reduction','mean') != run.get('bce_reduction','mean'):
+        raise ValueError('Run config/checkpoint mismatch: bce_reduction')
+    if cfg.get('classifier_seed',sc['seed']) != sc['seed']:
+        raise ValueError('Unexpected classifier seed')
     mapping=read_json(cfg['class_map'])
     if mapping!=saved['mapping'] or len(mapping)!=sc['num_classes']:
         raise ValueError('Class map differs from checkpoint')
@@ -64,13 +99,18 @@ def load_spec(cfg):
         if saved['epoch']!=epoch or abs(float(saved['best'])-best)>1e-7:
             raise ValueError('best.pt does not match best validation epoch')
         history_verified=True
-    provenance={'group':'C','classifier_seed':sc['seed'],'checkpoint_sha256':sha256(ckpt),
+    provenance={'group':group,'classifier_seed':sc['seed'],'checkpoint_sha256':sha256(ckpt),
                 'pretrained_sha256':backbone,'mapping':mapping,
                 'metadata_backfilled':backfilled,
                 'classifier_config_sha256':sha256(cfg['classifier_config']),
                 'image_size':sc['image_size'],'classifier_val_selection_verified':history_verified,
                 'prototype_encoder':cfg.get('prototype_encoder','pretrained'),
                 'preprocessing':'resize(round(size*256/224))-centercrop-bicubic-imagenet-normalize'}
+    # Keep the original C cache identity unchanged for already locked models.
+    if group == 'D':
+        provenance.update(loss=sc['loss'],native_confidence=sc['native_confidence'],
+                          feature_probabilities='softmax(logits)',model=sc['model'],
+                          global_pool=sc['global_pool'])
     return sc,saved,provenance
 
 
@@ -81,19 +121,19 @@ class Teacher:
         from Classifier.checkpoint import restore_model
         self.torch=torch; self.device=torch.device(device)
         sc,saved,self.provenance=load_spec(cfg)
+        self.encoder_spec={k:sc[k] for k in ('model','global_pool')}
+        mode=self.provenance['prototype_encoder']
         self.size=sc['image_size']; self.model=None; self.encoder=None
-        if need_teacher or cfg.get('prototype_encoder','pretrained')=='classifier_c':
+        if need_teacher or mode!='pretrained':
             self.model,_=build_model(sc)
             restore_model(self.model,saved)
             self.model.requires_grad_(False).eval().to(self.device)
         if need_embedding:
-            mode=cfg.get('prototype_encoder','pretrained')
             if mode=='pretrained':
                 ec=copy.deepcopy(sc);ec.update(tuning_mode='head_only')
                 self.encoder,_=build_model(ec)
                 self.encoder.requires_grad_(False).eval().to(self.device)
-            elif mode=='classifier_c': self.encoder=self.model
-            else: raise ValueError('prototype_encoder must be pretrained or classifier_c')
+            else: self.encoder=self.model
 
     def _embedding(self,model,images):
         return model.forward_head(model.forward_features(images),pre_logits=True)

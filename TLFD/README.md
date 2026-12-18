@@ -1,14 +1,48 @@
-# C 组 TLFD：可插拔方法实现
+# C、D 组 TLFD 可插拔方法实现
 
-本目录仅实现 Q3 文档的 TLFD 方法。默认教师为 **C / PlantCLEF-MAE / QKV LoRA+Head / CE / seed 42 / best.pt**。不训练分类器，不实现或运行 MSP、DOCTOR、pNorm 等独立后处理基线，不实现 ConfidNet、Rel-U 或其他对比检测器。DOCTOR/pNorm 只作为文档中 TLFD 的内部标量特征。
+本目录仅实现 Q3 的 TLFD 方法。D 为主要目标模型，采用 Sigmoid BCE，C 为标准协议参考模型，采用 CE。两组均冻结使用 PlantCLEF-MAE、QKV LoRA+Head、seed 42 和各自的 best.pt。脚本未指定配置时保持原来的 C 组行为。DOCTOR/pNorm 只用作内部特征，脚本不运行其他基线。
 
 所有新增代码、配置、缓存、原型、训练日志、结果均限定在 `TLFD/` 内。已有 `Classifier/model.py`、`Classifier/checkpoint.py` 和确定性图像变换仅以只读方式复用；导入时关闭外部字节码写入。CLI 输出路径经解析后若越出本目录（包括符号链接）立即拒绝。现有输出目录拒绝覆盖。请从仓库根目录执行示例，或从任意目录使用 `python -B /path/to/Experiment/TLFD/run.py ...`。
+
+## D 组运行
+
+在 Experiment 目录的 Bash 环境中执行。先检查 `config_d.json` 的 D 权重、运行配置、原始 MAE 和数据路径。以下命令默认训练 Full 逻辑回归，与 C 组原 Full 脚本使用相同的搜索网格和校准集。
+
+```bash
+export CFG=TLFD/config_d.json
+python -B -m TLFD doctor --config "$CFG"
+# 已有完整的原始 MAE 原型目录时，取消下一行注释。否则从 classifier_train 重建。
+# export PROTOTYPES=TLFD/outputs/classifier_c_seed42/prototypes
+bash TLFD/run_development.sh
+```
+
+检查开发结果、锁定方法后，在相同环境中单独执行 `bash TLFD/run_final.sh`。如另开终端，重新设置相同的 `CFG`、`PROTOTYPES` 和其他覆盖参数。结果位于 `TLFD/outputs/classifier_d_seed42/final/`。Windows 也可按下文逐步命令将配置名替换为 `config_d.json`，输出路径替换为 `classifier_d_seed42`。
+
+**四项消融**可在开发前改用以下设置。原有 Q3 消融协议要求正式评价前固定 Q2 难例对，路径请换成实际文件。复用 C 原型时仍设置上面的 `PROTOTYPES`。已有开发缓存可直接用下文的 `q3_ablation fit` 命令，避免重复导出。
+
+```bash
+export CFG=TLFD/config_d.json SUITE=1 PAIRS=/path/to/fixed_hard_pairs.csv
+bash TLFD/run_development.sh
+# 开发完成并锁定四项消融后，在同一环境中单独执行
+# bash TLFD/run_final.sh
+```
+
+若仅做开发，可设置 `SUITE=1` 并省略 `PAIRS`，结果会写入 `ablation_dev_only/`。已有 D 组开发缓存时，设置好上面的 `CFG`、`SUITE` 和 `PAIRS`，仅执行拟合步骤。
+
+```bash
+OUT=TLFD/outputs/classifier_d_seed42
+python -B -m TLFD.q3_ablation fit "$OUT/cache/detector_train" "$OUT/cache/detector_calibration" "$OUT/ablation_seed42" --config "$CFG" --pairs "$PAIRS" --seed 42
+```
+
+消融沿用原脚本的校准集分层对半划分，分别用于选参和定阈值。单独 Full 用完整校准集选参。**比较 Full 和 Global 时使用同一次四项消融的结果**，C、D 跨组对照也需选择相同协议。四项消融共用一次锁定和一次 official_val 导出。`metrics_x100.csv` 列出四项指标、准确率和错误率，均乘 100。`summary.csv` 保留原始比例，查看 `high_same_genus_errors` 和 `high_same_genus_recall` 可比较固定 10% 复核预算下的高置信同属错分召回。高置信沿用 Q2 的 sigmoid(logit_margin)，默认取校准定阈值子集的第 90 百分位，仅用于划分分析子集。
+
+D 的 `loss="l2"` 在本仓库中对应 Sigmoid BCE。错分标签来自 D 自己的 `argmax(logits)` 与真值比较。两组的概率特征都直接使用 `softmax(logits)`，温度固定为 1。每组独立生成训练与校准缓存、拟合标准化参数、估计正类权重、选择超参数并锁定检测器。共享的 official_val 无法提供独立新数据验证，若参考过 C 测试结果调整方法，报告中应说明。
 
 ## 方法模块与文件
 
 | 文件 | 对应方法 / 功能 | 可插拔方式 |
 |---|---|---|
-| `teacher.py` | C 组教师恢复；独立冻结原型编码器 | `prototype_encoder=pretrained/classifier_c` |
+| `teacher.py` | C、D 教师恢复和冻结原型编码器 | `prototype_encoder=pretrained/classifier_c/classifier_d` |
 | `taxonomy.py` | 物种类别映射 → 完整谱系限定的属/科 ID | 类别映射为输入，不使用图像真值计算推理特征 |
 | `features.py` | Global / Taxonomy / Prototype 三个特征模块 | `REGISTRY`、`register()`、`FeaturePipeline(groups=...)` |
 | `detectors.py` | 标准化、加权逻辑回归或 32→16 小 MLP | `DETECTORS`；`--detector logistic/mlp` |
@@ -17,7 +51,8 @@
 | `metrics.py` | 图中四项指标与结果输出 | 统一错误正类、风险方向和 ×100 |
 | `common.py` | 输出目录限制、SHA256、manifest | 校验模型/原型/缓存身份 |
 | `cli.py` / `__main__.py` / `run.py` | 命令行入口 | `doctor/audit/prototypes/export/fit/evaluate/smoke` |
-| `config_c.json` | C 模型路径和固定开发协议 | 路径相对配置文件解析 |
+| `config_c.json` / `config_d.json` | 各组模型路径和固定开发协议 | 路径相对配置文件解析 |
+| `q3_ablation.py` | 四项消融和同属错误分析 | `SUITE=1` |
 | `run_development.sh` / `run_final.sh` | Linux 开发 / 最终测试脚本 | 通过环境变量指定路径与设备 |
 | `tests/test_tlfd.py` / `tests/test_mlp.py` | 公式、指标、隔离、端到端、MLP 验证 | `unittest`，测试临时文件也在本目录 |
 | `synthetic.py` | 小规模合成数据验证 | `smoke`，结果明确标记 synthetic_only |
@@ -41,9 +76,9 @@
 
 空竞争集合约定：预测属仅有一个物种时，`same_genus_prototype_margin=0`，保持 9 维，不额外新增有效性特征。该值是预先固定的缺省定义；未来若改定义，必须重新提取和拟合。零范数特征/原型拒绝处理；均匀 logits 的 pNorm 特征为 0。类别同分按类别索引稳定排序，与 argmax 的预测一致。
 
-默认原型空间采用**原始冻结 PlantCLEF-MAE**，对应文档复用 Q2 原型的设定；本实现为保证来源身份，可从 `classifier_train` 重建同定义原型。每种先对原始 embedding 求均值，再 L2 归一化；推理图像同样由这个冻结原始编码器提取 `h(x)`，不与 C 微调 embedding 混用。此默认设置需要 C 分类器与原始 MAE 两次前向，原型距离还需乘以类别原型矩阵，完整成本须计入，不能仅按检测头参数声称总推理成本很低。
+默认原型空间采用**原始冻结 PlantCLEF-MAE**。对 `classifier_train` 中每个物种的原始 embedding 求均值，再 L2 归一化。查询图像由同一冻结编码器提取，完整推理成本包括分类器、原始 MAE 两次前向和原型相似度计算。跨组复用须匹配 MAE 哈希、类别映射、输入尺寸、预处理、模型结构、池化、聚合方式和数据审计哈希。旧版 C 原型缺少结构和池化字段时，使用 `legacy_prototype_config` 指向的 C 运行配置核验原型所记录的 SHA256。仅在复用旧版 C 原型时需要此文件。无法核实时可用 D 配置重建。
 
-可选 `prototype_encoder=classifier_c` 在冻结 C 的特征空间重建原型，可共享一次前向；这是**明确的实现变体**，不能将原始 MAE 原型直接塞入 C 空间。模式会写入 provenance，混用被拒绝。当前没有导入缺乏编码器元数据的旧原型文件的快捷通道。
+可选 C 的 `classifier_c` 或 D 的 `classifier_d` 在各自微调后的特征空间重建原型，此时查询可共享分类器前向。该变体要求原型与查询使用同一分类器，禁止跨组复用。
 
 逻辑回归是默认检测器：4/7/6/9 维输入 → 单风险 logit，误差正类权重 `α=N_correct/N_error`（仅由 detector_train 估计），使用 sklearn 的加权 logistic loss 和 L2 正则。预设 C 网格由 calibration Error-AUPRC 选择。MLP 为 `input→32→16→1`、ReLU、加权 BCEWithLogitsLoss，AdamW；以 calibration Error-AUPRC 早停。默认 Full 的逻辑回归有 10 个参数，MLP 有 865 个参数。标准化只拟合 detector_train，常数列 scale=1。
 
@@ -59,9 +94,9 @@
 | detector_calibration | 超参数 / epoch 选择 | 21355 |
 | official_val | 锁定后的最终评价 | 42710 |
 
-预检要求 C checkpoint 配置、类别映射和 MAE 初始化 SHA256 一致；有 history.jsonl 时核对 best.pt 的最佳 validation epoch，无历史文件则记录未核实，不伪称已验证。
+加载时核对所选组的 checkpoint 配置、类别映射和 MAE 初始化 SHA256。有 history.jsonl 时核对 best.pt 的最佳 validation epoch，无历史文件则记录未核实。
 
-旧版 checkpoint 或对应 `config.json` 缺少 `initialization` 时，加载器先核对 checkpoint 的 `pretrained_sha256` / `initialization_id` 与当前 MAE 文件，再仅在内存补充 `plantclef`，并输出 `[compat]` 提示、记录 `metadata_backfilled`。原始权重及配置不改写。缺失/不一致的哈希、显式记录的其他初始化以及其他 C 组配置冲突仍会拒绝加载。
+旧版 checkpoint 或对应 `config.json` 缺少 `initialization` 时，加载器先核对 checkpoint 的 `pretrained_sha256` / `initialization_id` 与当前 MAE 文件，再仅在内存补充 `plantclef`。旧版 D 配置缺少组别或微调方式时，只有在确认 Sigmoid BCE、QKV LoRA 和分类头权重后才补全。补全字段记录在 `metadata_backfilled` 中。遇到哈希不一致或显式组别冲突时拒绝加载。
 
 若之前已显示 `Completed audit`，随后因上述缺字段报错，更新代码后保留现有审计目录，直接从下文逐步命令的 `prototypes` 阶段继续；不要重新运行会再次创建审计目录的完整开发脚本。
 
@@ -76,7 +111,7 @@ python -B -m TLFD doctor --config TLFD/config_c.json
 bash TLFD/run_development.sh
 ```
 
-脚本仅运行 Full 逻辑回归，不自动启动消融或其他实验。若服务器模型位置不同，修改 `TLFD/config_c.json` 内的输入路径。指定其他配置时，建议保持配置也在本目录，并使用独立输出目录。Windows 用以下逐步命令（device 可用 cpu，但 ViT-L 全量计算会很慢）：
+脚本默认仅运行 Full 逻辑回归。以下是 C 组示例，请在新终端运行，避免继承 D 组的环境变量。若服务器模型位置不同，修改 `TLFD/config_c.json` 内的输入路径。Windows 可使用以下逐步命令。
 
 ```bash
 python -B -m TLFD audit --config TLFD/config_c.json --out TLFD/outputs/classifier_c_seed42/audit
@@ -127,4 +162,4 @@ python -B -m unittest discover -s TLFD/tests -v
 python -B -m TLFD smoke --out TLFD/outputs/synthetic_smoke
 ```
 
-合成 smoke 走真实特征提取函数、开发缓存、标准化、加权逻辑回归、模型锁定、独立合成测试集和最终指标输出。它**不加载真实 C 权重，也不是植物识别成绩**。当前机器缺少正式 C/MAE 权重及五个图像划分，不能完成真实 C 组训练；请用 `doctor` 获取具体缺项。MLP 测试在有 torch 的解释器运行，无 torch 会明确跳过。
+合成 smoke 覆盖特征提取、开发缓存、标准化、加权逻辑回归、模型锁定和最终指标输出。`tests/test_group_d.py` 另行验证 D 的预测、跨组隔离、旧原型复用和消融评价。合成数据结果仅供检查实现。MLP 和小型冻结教师测试需使用装有 torch 的解释器。
