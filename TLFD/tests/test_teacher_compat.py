@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from TLFD.common import ROOT, sha256, write_json
-from TLFD.teacher import Teacher, verified_configs, load_spec
+from TLFD.teacher import Teacher, verified_configs, load_spec, verify_best_selection
 
 
 class LegacyConfigTest(unittest.TestCase):
@@ -78,7 +78,7 @@ class LegacyConfigTest(unittest.TestCase):
             mapping = {'a': 0, 'b': 1}
             write_json(folder/'config.json', run)
             write_json(folder/'mapping.json', mapping)
-            saved = {'config': copy.deepcopy(run), 'mapping': mapping,
+            saved = {'kind': 'best', 'config': copy.deepcopy(run), 'mapping': mapping,
                      'pretrained_sha256': sha256(backbone)}
             fake = types.ModuleType('Classifier.checkpoint')
             fake.load = lambda path: saved
@@ -95,6 +95,39 @@ class LegacyConfigTest(unittest.TestCase):
                     load_spec(cfg)
             self.assertNotIn('initialization', saved['config'])
             self.assertEqual(hashes, {p: sha256(p) for p in folder.iterdir()})
+
+
+class SelectionTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.ckpt = Path(tmp.name)/'best.pt'
+        self.history = self.ckpt.with_name('history.jsonl')
+        self.legacy = dict(format_version=1, kind='last', optimizer={}, adapter={},
+                           epoch=1, best=.9)
+
+    def test_only_legacy_optimizer_can_use_history(self):
+        with self.assertRaisesRegex(ValueError,'history.jsonl'):
+            verify_best_selection(self.ckpt,self.legacy)
+        self.history.write_text('{"epoch":0,"val":{"top1":0.8}}\n'
+                                '{"epoch":1,"val":{"top1":0.9}}\n'
+                                '{"epoch":2,"val":{"top1":0.9}}\n',encoding='utf-8')
+        self.assertTrue(verify_best_selection(self.ckpt,self.legacy))
+        self.assertEqual(self.legacy['kind'],'last')
+        for changes in (dict(format_version=2),dict(kind=None),dict(epoch=2),
+                        dict(epoch=0),dict(best=.8),dict(best=float('nan'))):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                verify_best_selection(self.ckpt,dict(self.legacy,**changes))
+        for key in ('optimizer','adapter'):
+            with self.assertRaises(ValueError):
+                verify_best_selection(self.ckpt,{k:v for k,v in self.legacy.items() if k!=key})
+
+    def test_invalid_history_cannot_authorize_legacy_checkpoint(self):
+        row = '{"epoch":1,"val":{"top1":0.9}}\n'
+        for text in ('', 'not json', '{}', row+row, row.replace('0.9','NaN')):
+            self.history.write_text(text,encoding='utf-8')
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError,'history.jsonl'):
+                verify_best_selection(self.ckpt,self.legacy)
 
 
 @unittest.skipUnless(importlib.util.find_spec('torch'), 'torch unavailable in this interpreter')
@@ -144,6 +177,25 @@ class FrozenTeacherTest(unittest.TestCase):
                     z,h=teacher.forward(torch.tensor([[1.,2.]]))
                     self.assertEqual(z.tolist(),[[4.,2.]])
                     self.assertEqual(h.tolist(),expected)
+
+            # Reproduce the original D writer and use the real repository loader.
+            from Classifier.checkpoint import trainable_state
+            legacy = {k:v for k,v in run.items() if k not in
+                      ('group','tuning_mode','native_confidence','initialization')}
+            write_json(cfg['classifier_config'],legacy)
+            adapter = trainable_state(model)
+            adapter.update({'blocks.0.attn.qkv.a.weight':torch.eye(2),
+                            'blocks.0.attn.qkv.b.weight':torch.eye(2)})
+            torch.save(dict(config=legacy,adapter=adapter,optimizer={},epoch=1,best=.8,
+                            mapping=mapping,pretrained_sha256=sha256(cfg['pretrained'])),
+                       cfg['checkpoint'])
+            (root/'history.jsonl').write_text('{"epoch":0,"val":{"top1":0.7}}\n'
+                                             '{"epoch":1,"val":{"top1":0.8}}\n',encoding='utf-8')
+            before = sha256(cfg['checkpoint'])
+            sc,saved,provenance = load_spec(cfg)
+            self.assertEqual((sc['group'],saved['format_version'],saved['kind']),('D',1,'last'))
+            self.assertTrue(provenance['classifier_val_selection_verified'])
+            self.assertEqual(sha256(cfg['checkpoint']),before)
 
 
 if __name__ == '__main__':

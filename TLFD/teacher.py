@@ -2,6 +2,8 @@
 from __future__ import annotations
 from pathlib import Path
 import copy
+import json
+import math
 from .common import read_json, sha256
 
 
@@ -43,6 +45,51 @@ def verified_configs(saved, run, backbone_sha256):
     return sc, run, backfilled
 
 
+def verify_best_selection(ckpt, saved):
+    """Verify the first classifier_val Top-1 maximum without altering the checkpoint."""
+    kind = saved.get('kind')
+    version = saved.get('format_version')
+    # Old Classifier/run.py stored optimizer in both best.pt and last.pt.
+    # Classifier.checkpoint.load infers "last" for either of those v1 files.
+    ambiguous = (version == 1 and kind == 'last' and
+                 'adapter' in saved and 'optimizer' in saved)
+    if kind != 'best' and not ambiguous:
+        raise ValueError(f'Expected a best checkpoint: {ckpt} (format={version}, kind={kind!r})')
+    history = ckpt.with_name('history.jsonl')
+    if not history.is_file():
+        if ambiguous:
+            raise ValueError(f'Legacy best.pt includes optimizer state. Restore the matching '
+                             f'{history} to verify classifier_val selection.')
+        return False
+
+    try:
+        scores = {}
+        for line in history.read_text(encoding='utf-8-sig').splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            epoch, score = row['epoch'], float(row['val']['top1'])
+            if type(epoch) is not int or epoch in scores or not math.isfinite(score):
+                raise ValueError('Invalid or duplicate epoch, or nonfinite Top-1')
+            scores[epoch] = score
+        if not scores:
+            raise ValueError('Empty training history')
+        saved_epoch, saved_score = saved['epoch'], float(saved['best'])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f'Cannot verify best.pt against {history}: {exc}') from exc
+    # The training loop saves only strict improvements, including in tied runs.
+    best_epoch = max(scores, key=lambda e: (scores[e], -e))
+    best = scores[best_epoch]
+    if (type(saved_epoch) is not int or saved_epoch != best_epoch
+            or not math.isclose(saved_score, best, rel_tol=0, abs_tol=1e-7)):
+        raise ValueError(f'best.pt does not match {history}: expected epoch={best_epoch}, '
+                         f'top1={best}; checkpoint epoch={saved_epoch}, best={saved_score}')
+    if ambiguous:
+        print(f'[compat] Verified legacy best.pt with optimizer against {history}: '
+              f'epoch={best_epoch}, top1={best}', flush=True)
+    return True
+
+
 def load_spec(cfg):
     # Trusted, locally trained checkpoint; repository format contains Python RNG state.
     from Classifier.checkpoint import load
@@ -51,8 +98,7 @@ def load_spec(cfg):
     ckpt=Path(cfg['checkpoint'])
     if ckpt.name!='best.pt': raise ValueError('Use classifier_val-selected best.pt')
     saved=load(ckpt)
-    if saved.get('kind', 'best') != 'best':
-        raise ValueError('Expected a best checkpoint')
+    history_verified=verify_best_selection(ckpt,saved)
     backbone=sha256(cfg['pretrained'])
     sc,run,backfilled=verified_configs(saved,read_json(cfg['classifier_config']),backbone)
     # In this repository loss="l2" selects sigmoid_bce_loss (Classifier.engine).
@@ -89,16 +135,6 @@ def load_spec(cfg):
     if mapping!=saved['mapping'] or len(mapping)!=sc['num_classes']:
         raise ValueError('Class map differs from checkpoint')
     sc['pretrained']=cfg['pretrained']
-    history=ckpt.parent/'history.jsonl'
-    history_verified=False
-    if history.exists():
-        import json
-        records=[json.loads(line) for line in history.read_text(encoding='utf-8').splitlines() if line.strip()]
-        best=max(r['val']['top1'] for r in records)
-        epoch=next(r['epoch'] for r in records if r['val']['top1']==best)
-        if saved['epoch']!=epoch or abs(float(saved['best'])-best)>1e-7:
-            raise ValueError('best.pt does not match best validation epoch')
-        history_verified=True
     provenance={'group':group,'classifier_seed':sc['seed'],'checkpoint_sha256':sha256(ckpt),
                 'pretrained_sha256':backbone,'mapping':mapping,
                 'metadata_backfilled':backfilled,

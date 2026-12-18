@@ -14,7 +14,15 @@ DEVICE="${DEVICE:-cuda}"
 BATCH="${BATCH:-16}"
 WORKERS="${WORKERS:-8}"
 "$PYTHON" -B -m TLFD doctor --config "$CFG"
-"$PYTHON" -B -m TLFD audit --config "$CFG" --out "$OUT/audit"
+if [[ "${RESUME_AFTER_AUDIT:-0}" == 1 ]]; then
+  if [[ ! -s "$OUT/audit/audit.json" ]]; then
+    echo "Cannot resume: missing or empty $OUT/audit/audit.json" >&2
+    exit 2
+  fi
+  echo "Reusing $OUT/audit/audit.json (split fingerprints checked on load)"
+else
+  "$PYTHON" -B -m TLFD audit --config "$CFG" --out "$OUT/audit"
+fi
 if [[ -z "${PROTOTYPES:-}" ]]; then
   PROTOTYPES="$OUT/prototypes"
   "$PYTHON" -B -m TLFD prototypes --config "$CFG" --audit "$OUT/audit/audit.json" --out "$PROTOTYPES" --device "$DEVICE" --batch-size "$BATCH" --workers "$WORKERS"

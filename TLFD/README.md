@@ -94,11 +94,19 @@ D 的 `loss="l2"` 在本仓库中对应 Sigmoid BCE。错分标签来自 D 自�
 | detector_calibration | 超参数 / epoch 选择 | 21355 |
 | official_val | 锁定后的最终评价 | 42710 |
 
-加载时核对所选组的 checkpoint 配置、类别映射和 MAE 初始化 SHA256。有 history.jsonl 时核对 best.pt 的最佳 validation epoch，无历史文件则记录未核实。
+加载时核对所选组的 checkpoint 配置、类别映射和 MAE 初始化 SHA256。旧版训练脚本在 best.pt 和 last.pt 中都保存了优化器，因此仓库加载器可能将旧版 best.pt 识别为 last。对此类 v1 权重，TLFD 必须用同目录的 `history.jsonl` 核对首次达到最高 classifier_val Top-1 的轮次与分数。核对通过会打印 `[compat] Verified legacy best.pt`。新版明确标记为 last 的权重仍会被拒绝。对于正常标记为 best 的权重，有历史记录时执行相同核对，缺失时记录为未核实。
 
 旧版 checkpoint 或对应 `config.json` 缺少 `initialization` 时，加载器先核对 checkpoint 的 `pretrained_sha256` / `initialization_id` 与当前 MAE 文件，再仅在内存补充 `plantclef`。旧版 D 配置缺少组别或微调方式时，只有在确认 Sigmoid BCE、QKV LoRA 和分类头权重后才补全。补全字段记录在 `metadata_backfilled` 中。遇到哈希不一致或显式组别冲突时拒绝加载。
 
-若之前已显示 `Completed audit`，随后因上述缺字段报错，更新代码后保留现有审计目录，直接从下文逐步命令的 `prototypes` 阶段继续；不要重新运行会再次创建审计目录的完整开发脚本。
+若已显示 `Completed audit`，随后在首次加载分类器时中断，可保留审计目录并设置 `RESUME_AFTER_AUDIT=1`。例如，D 组复用 C 组原始 MAE 原型时，在项目根目录执行以下命令。
+
+```bash
+export CFG=TLFD/config_d.json
+export PROTOTYPES=TLFD/outputs/classifier_c_seed42/prototypes
+RESUME_AFTER_AUDIT=1 bash TLFD/run_development.sh
+```
+
+续跑使用原输出目录的 `audit/audit.json`，各划分加载时仍检查数据指纹。指定 `PROTOTYPES` 会跳过原型构建。该选项只跳过审计，不会覆盖已有特征缓存或检测器，也不支持从某个 batch 继续。
 
 `audit` 只扫描文件元信息，不解码 official_val 图像、不生成它的模型输出，也不使用它选参数。检测跨划分同名样本和 inode/hardlink；**不能替代内容去重或观察记录/植株分组审计**，这些元数据目前未提供。数据指纹、原型身份和特征定义全部绑定到缓存和检测器。官方测试图像特征导出需要已有锁定模型及显式标志；`fit` 不接受 official_val 缓存。
 
